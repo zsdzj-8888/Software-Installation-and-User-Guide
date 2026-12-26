@@ -1,0 +1,89 @@
+name: Build 240x240 ST7789V firmware
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build_240x240.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: build-240x240
+      cancel-in-progress: true
+    steps:
+      - name: Checkout code (with submodules)
+        uses: actions/checkout@v4
+        with:
+          repository: 78/xiaozhi-sf32
+          ref: main
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Patch LCD driver for 240x240 ST7789V (ID 0x858552)
+        run: |
+          set -e
+          python3 - <<'PY'
+          p1 = 'app/boards/sf32lb52-xty-ai_base/Kconfig.board'
+          s = open(p1, encoding='utf-8').read()
+          assert 'default 280 if LCD_USING_SPI_ST7789' in s, 'Kconfig.board context changed'
+          s = s.replace('default 280 if LCD_USING_SPI_ST7789',
+                        'default 240 if LCD_USING_SPI_ST7789')
+          open(p1, 'w', encoding='utf-8').write(s)
+
+          p2 = 'app/peripherals/st7789/st7789.c'
+          s = open(p2, encoding='utf-8').read()
+          assert '#define ROW_OFFSET (20)' in s, 'ROW_OFFSET context changed'
+          assert 'LCD_DRIVER_EXPORT2(st7789h2, 0x8181b3,' in s, 'LCD ID context changed'
+          s = s.replace('#define ROW_OFFSET (20)', '#define ROW_OFFSET (0)')
+          s = s.replace('LCD_DRIVER_EXPORT2(st7789h2, 0x8181b3,',
+                        'LCD_DRIVER_EXPORT2(st7789h2, 0x858552,')
+          open(p2, 'w', encoding='utf-8').write(s)
+          print('patch applied')
+          PY
+          git diff --stat
+
+      - name: Setup build environment
+        run: |
+          cd sdk
+          ./install.sh
+
+      - name: Build sf32lb52-xty-ai-tht
+        run: |
+          cd sdk
+          . ./export.sh
+          cd ..
+          cd app/project
+          scons --board=sf32lb52-xty-ai-tht -j$(nproc) --board_search_path="../boards" 2>&1 | tee /tmp/scons.log
+          test -f build_sf32lb52-xty-ai-tht_hcpu/main.bin/ER_IROM1.bin
+
+      - name: Package flashable firmware
+        run: |
+          set -e
+          B=app/project/build_sf32lb52-xty-ai-tht_hcpu
+          mkdir -p out
+          cp $B/bootloader/bootloader.bin out/ 2>/dev/null || true
+          cp $B/ftab/ftab.bin out/ 2>/dev/null || true
+          cp $B/main.bin/ER_IROM*.bin out/
+          cp $B/sftool_param.json out/ 2>/dev/null || true
+          ls -l out/
+          cd out && zip -r ../firmware_240x240.zip .
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware-240x240
+          path: firmware_240x240.zip
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: /tmp/scons.log
+          retention-days: 7
